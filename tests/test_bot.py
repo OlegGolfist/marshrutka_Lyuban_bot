@@ -195,6 +195,24 @@ class TestBookingParsersAndSms(unittest.TestCase):
         self.assertEqual(s3.hidden_fields, {"order_token": "abc123"})
         self.assertEqual(s3.submit_field, ("confirm_btn", "Подтвердить"))
 
+        # Проверка разбора формы без закрывающего </form> (как часто бывает на этом сайте)
+        unclosed_step3 = """
+        <div id='refresh'>
+            <form method='post' action='order.php?step=4&id=34740'>
+                <div>Для подтверждения - введите код из СМС и нажмите отправить</div>
+                <input name='kod' type='text'>
+                <input type='submit' value='Отправить'>
+        </div>
+        """
+        s3_unclosed = parse_sms_confirmation_form(
+            unclosed_step3,
+            "https://www.stolica-express.by/order.php?step=3&id=34740",
+        )
+        self.assertIsNotNone(s3_unclosed)
+        assert s3_unclosed is not None
+        self.assertEqual(s3_unclosed.code_field_name, "kod")
+        self.assertEqual(s3_unclosed.action_url, "https://www.stolica-express.by/order.php?step=4&id=34740")
+
 
 class TestMonitorDiffAndStorage(unittest.TestCase):
     def setUp(self) -> None:

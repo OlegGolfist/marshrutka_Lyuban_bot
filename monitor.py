@@ -266,7 +266,7 @@ class SeatMonitor:
 
     async def _notify_expired(self, watch: Watch) -> None:
         text = (
-            f"⌛ Отслеживание <b>#{watch.id}</b> завершено (дата прошла):\n"
+            "⌛ Отслеживание завершено (дата прошла):\n"
             f"🚌 {format_direction(watch.direction)} · 📅 {format_date_full(watch.trip_date)}"
         )
         try:

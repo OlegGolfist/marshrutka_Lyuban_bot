@@ -101,7 +101,7 @@ def format_schedule_message(direction: str, trip_date: date, trips: list[Trip]) 
     return header + format_trips_list(trips)
 
 
-def format_watch_summary(watch: Watch) -> str:
+def format_watch_summary(watch: Watch, *, display_num: int | None = None) -> str:
     dir_label = html.escape(format_direction(watch.direction))
     date_label = html.escape(format_date_full(watch.trip_date))
     filter_label = html.escape(format_filter(watch))
@@ -117,7 +117,8 @@ def format_watch_summary(watch: Watch) -> str:
             checked = f"\n🕒 Проверка: {dt.strftime('%H:%M:%S')}"
         except ValueError:
             pass
-    return f"<b>#{watch.id}</b> · {dir_label}\n📅 {date_label}\n🎯 {filter_label}{auto_line}{checked}"
+    header = f"<b>#{display_num}</b> · {dir_label}" if display_num is not None else f"🚌 <b>{dir_label}</b>"
+    return f"{header}\n📅 {date_label}\n🎯 {filter_label}{auto_line}{checked}"
 
 
 def format_profile_summary(profile: BookingProfile, settings: Settings) -> str:

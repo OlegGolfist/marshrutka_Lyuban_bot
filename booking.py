@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 PHONE_BY_RE = re.compile(r"^(?:25|29|33|44)\d{7}$")
 
 _FORM_RE = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.IGNORECASE | re.DOTALL)
+_FORM_OPEN_RE = re.compile(r"<form\b([^>]*)>", re.IGNORECASE | re.DOTALL)
 _ATTR_RE = re.compile(
     r"([a-zA-Z_:][\w:.-]*)\s*=\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s>]+))",
     re.DOTALL,
@@ -37,6 +38,7 @@ _OPTION_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _INPUT_RE = re.compile(r"<input\b([^>]*)/?>", re.IGNORECASE | re.DOTALL)
+_BUTTON_RE = re.compile(r"<button\b([^>]*)>(.*?)</button>", re.IGNORECASE | re.DOTALL)
 _REFRESH_RE = re.compile(r"<div\s+id=['\"]refresh['\"][^>]*>(.*)", re.IGNORECASE | re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -72,15 +74,25 @@ _ERROR_KEYWORDS = (
     "уже оформлен",
 )
 
+_SMS_PROMPT_KEYWORDS = (
+    "введите код",
+    "код из смс",
+    "код из sms",
+    "смс-код",
+    "sms-код",
+    "подтвердите заказ",
+)
+
 _SUCCESS_KEYWORDS = (
     "успешно",
-    "принят",
-    "подтвержден",
-    "подтверждён",
-    "оформлен",
+    "заказ принят",
+    "бронь принята",
+    "заказ подтвержден",
+    "заказ подтверждён",
+    "бронь подтверждена",
+    "заказ оформлен",
     "забронировано",
     "спасибо за заказ",
-    "ваш заказ",
 )
 
 
@@ -209,14 +221,34 @@ def parse_step2_form(page_html: str, page_url: str) -> Step2FormInfo:
     )
 
 
+def _iter_forms(scope: str) -> list[tuple[str, str]]:
+    """Извлекает пары (form_attrs, form_body), даже если на сайте забыли закрыть </form>."""
+    forms: list[tuple[str, str]] = []
+    matches = list(_FORM_OPEN_RE.finditer(scope))
+    for idx, match in enumerate(matches):
+        attrs_str = match.group(1)
+        body_start = match.end()
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(scope)
+        chunk = scope[body_start:body_end]
+        close_idx = chunk.lower().find("</form>")
+        if close_idx != -1:
+            chunk = chunk[:close_idx]
+        else:
+            for marker in ("<footer", "<section data-bs-version=\"5.1\" class=\"footer", "<script"):
+                m_idx = chunk.lower().find(marker)
+                if m_idx != -1:
+                    chunk = chunk[:m_idx]
+        forms.append((attrs_str, chunk))
+    return forms
+
+
 def parse_sms_confirmation_form(page_html: str, page_url: str) -> SmsFormInfo | None:
     """Динамически разбирает форму ввода SMS-кода на странице order.php?step=3."""
     m_refresh = _REFRESH_RE.search(page_html)
     scope = m_refresh.group(1) if m_refresh else page_html
 
-    for form_match in _FORM_RE.finditer(scope):
-        form_attrs = _parse_attrs(form_match.group(1))
-        form_body = form_match.group(2)
+    for attrs_str, form_body in _iter_forms(scope):
+        form_attrs = _parse_attrs(attrs_str)
         action_raw = form_attrs.get("action", "")
         action_url = urljoin(page_url, action_raw) if action_raw else page_url
 
@@ -239,7 +271,6 @@ def parse_sms_confirmation_form(page_html: str, page_url: str) -> SmsFormInfo | 
                 if submit_field is None:
                     submit_field = (name, val)
             elif inp_type in ("text", "number", "tel", "password", ""):
-                # Приоритизируем поля, похожие на SMS-код
                 lower = name.lower()
                 priority = 10
                 if any(k in lower for k in ("code", "kod", "sms", "pin", "confirm", "pass", "verif")):
@@ -248,10 +279,17 @@ def parse_sms_confirmation_form(page_html: str, page_url: str) -> SmsFormInfo | 
                     priority = 50
                 text_candidates.append((priority, name))
 
+        if submit_field is None:
+            for btn_match in _BUTTON_RE.finditer(form_body):
+                b_attrs = _parse_attrs(btn_match.group(1))
+                b_name = b_attrs.get("name", "").strip()
+                if b_name:
+                    submit_field = (b_name, b_attrs.get("value", ""))
+                    break
+
         if text_candidates:
             text_candidates.sort(key=lambda item: item[0])
             best_priority, best_name = text_candidates[0]
-            # Не путаем с формой выбора даты на главной странице
             if best_priority < 50:
                 return SmsFormInfo(
                     action_url=action_url,
@@ -491,8 +529,11 @@ class BookingManager:
                 if watch_id is not None:
                     self._in_progress_watches.discard(watch_id)
 
-                if any(k in visible_low for k in _SUCCESS_KEYWORDS) and not any(
-                    k in visible_low for k in _ERROR_KEYWORDS
+                is_sms_prompt = any(k in visible_low for k in _SMS_PROMPT_KEYWORDS)
+                if (
+                    not is_sms_prompt
+                    and any(k in visible_low for k in _SUCCESS_KEYWORDS)
+                    and not any(k in visible_low for k in _ERROR_KEYWORDS)
                 ):
                     if watch_id is not None:
                         self._storage.deactivate_watch(watch_id)
@@ -509,13 +550,17 @@ class BookingManager:
                         await self._send_safe(chat_id, msg)
                     return True, msg
 
+                m_ref = _REFRESH_RE.search(step3_html)
+                raw_snippet = (m_ref.group(1) if m_ref else step3_html)[:2000]
                 logger.warning(
-                    "order.php?step=3 не вернул форму SMS-кода. URL=%s, текст=%s",
+                    "order.php?step=3 не удалось разобрать форму SMS-кода. URL=%s\nRAW_REFRESH=%s",
                     step3_url,
-                    visible[:400],
+                    raw_snippet,
                 )
                 raise BookingError(
-                    f"Сайт не показал форму SMS-кода. Ответ сайта: «{visible[:250] or 'пустой ответ'}»"
+                    f"Сайт запросил SMS-код, но не удалось разобрать форму. "
+                    f"Ответ сайта: «{visible[:250] or 'пустой ответ'}» "
+                    f"(сырой HTML записан в консоль NobleHost)."
                 )
 
             # Создаём ожидающую бронь
@@ -710,7 +755,7 @@ class BookingManager:
                 f"Ответ сайта: <i>{html.escape(visible[:300] or 'Заказ подтверждён')}</i>"
             )
             if pending.watch_id is not None:
-                ok_msg += f"\n\n<i>Отслеживание #{pending.watch_id} автоматически остановлено, чтобы избежать повторной брони.</i>"
+                ok_msg += "\n\n<i>Отслеживание автоматически остановлено, чтобы избежать повторной брони.</i>"
 
             await self._send_safe(pending.chat_id, ok_msg)
             logger.info(

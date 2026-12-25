@@ -552,17 +552,17 @@ class BotHandlers:
             )
             return text, kb
 
-        blocks = [format_watch_summary(w) for w in watches]
+        blocks = [format_watch_summary(w, display_num=idx) for idx, w in enumerate(watches, start=1)]
         text = f"📋 <b>Ваши активные отслеживания ({len(watches)})</b>\n\n" + "\n\n".join(blocks)
 
         rows: list[list[InlineKeyboardButton]] = []
-        for w in watches:
+        for idx, w in enumerate(watches, start=1):
             ab_icon = "⚡ВКЛ" if w.auto_book else "⚡ВЫКЛ"
             rows.append(
                 [
-                    InlineKeyboardButton(f"🔍 #{w.id}", callback_data=f"chk:{w.id}"),
-                    InlineKeyboardButton(f"{ab_icon} #{w.id}", callback_data=f"ab:{w.id}"),
-                    InlineKeyboardButton(f"❌ #{w.id}", callback_data=f"del:{w.id}"),
+                    InlineKeyboardButton(f"🔍 #{idx}", callback_data=f"chk:{w.id}"),
+                    InlineKeyboardButton(f"{ab_icon} #{idx}", callback_data=f"ab:{w.id}"),
+                    InlineKeyboardButton(f"❌ #{idx}", callback_data=f"del:{w.id}"),
                 ]
             )
 
@@ -1342,6 +1342,33 @@ class BotHandlers:
 
     # --- Общая логика экранов ---
 
+    def _quick_book_rows(
+        self,
+        *,
+        user_id: int,
+        dir_idx: int,
+        trip_date: date,
+        trips: list[Trip],
+        watch_id: int = 0,
+        limit: int = 12,
+    ) -> list[list[InlineKeyboardButton]]:
+        direction = DIRECTIONS[dir_idx]
+        profile = self._storage.get_profile(user_id)
+        if not profile.is_ready_for(direction):
+            return []
+        bookable = [t for t in trips if t.can_book][:limit]
+        if not bookable:
+            return []
+        ymd = trip_date.strftime("%Y%m%d")
+        buttons = [
+            InlineKeyboardButton(
+                f"⚡ Бронь {t.departure}",
+                callback_data=f"qbook:{dir_idx}:{ymd}:{t.departure.replace(':', '')}:{watch_id}",
+            )
+            for t in bookable
+        ]
+        return [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+
     async def _open_date_screen(
         self,
         *,
@@ -1378,7 +1405,13 @@ class BotHandlers:
 
         if mode == "c":
             text = format_schedule_message(direction, trip_date, trips)
-            kb = InlineKeyboardMarkup(
+            rows = self._quick_book_rows(
+                user_id=user_id,
+                dir_idx=dir_idx,
+                trip_date=trip_date,
+                trips=trips,
+            )
+            rows.extend(
                 [
                     [
                         InlineKeyboardButton(
@@ -1399,6 +1432,7 @@ class BotHandlers:
                     ],
                 ]
             )
+            kb = InlineKeyboardMarkup(rows)
             edited = await self._safe_edit(query, text, kb)
             await self._safe_answer(query, "Обновлено ✓" if edited else "Изменений нет ✓")
             return
@@ -1443,7 +1477,13 @@ class BotHandlers:
 
         if mode == "c":
             text = format_schedule_message(direction, trip_date, trips)
-            kb = InlineKeyboardMarkup(
+            rows = self._quick_book_rows(
+                user_id=user_id,
+                dir_idx=dir_idx,
+                trip_date=trip_date,
+                trips=trips,
+            )
+            rows.extend(
                 [
                     [
                         InlineKeyboardButton(
@@ -1464,6 +1504,7 @@ class BotHandlers:
                     ],
                 ]
             )
+            kb = InlineKeyboardMarkup(rows)
             await message.edit_text(
                 text,
                 parse_mode=ParseMode.HTML,
@@ -1548,6 +1589,17 @@ class BotHandlers:
             )
 
         rows: list[list[InlineKeyboardButton]] = []
+        if matching_bookable and watch.direction in DIRECTIONS:
+            rows.extend(
+                self._quick_book_rows(
+                    user_id=watch.user_id,
+                    dir_idx=DIRECTIONS.index(watch.direction),
+                    trip_date=watch.trip_date,
+                    trips=matching_bookable,
+                    watch_id=watch.id,
+                    limit=6,
+                )
+            )
         if matching_bookable:
             rows.append([InlineKeyboardButton("🌐 Забронировать на сайте", url=SITE_URL)])
         rows.append(
