@@ -527,7 +527,7 @@ class BotHandlers:
             "<b>Настройка в MacroDroid на Android:</b>\n"
             "1. Триггер: <b>Входящее SMS</b> (От кого: любое или Столица / текст содержит <code>код</code>).\n"
             "2. Действие: <b>HTTP-запрос (POST)</b>:\n"
-            f"   • URL: <code>{html.escape(endpoint)}?token={html.escape(self._settings.sms_webhook_secret)}&amp;user_id={user_id}</code>\n"
+            f"   • URL: <code>http://{html.escape(endpoint)}?token={html.escape(self._settings.sms_webhook_secret)}&amp;user_id={user_id}</code>\n"
             "   • Content-Type: <code>application/json</code>\n"
             "   • Тело запроса:\n"
             '<code>{"sender": "[sms_number]", "text": "[sms_message]"}</code>\n\n'
